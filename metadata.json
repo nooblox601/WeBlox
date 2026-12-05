@@ -1,0 +1,6 @@
+{
+  "name": "WeBlox",
+  "description": "WeBlox — Playable 3D voxel worlds, avatar customizer, Studio builder, Firebase cloud saves, and AI Creator Lab.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

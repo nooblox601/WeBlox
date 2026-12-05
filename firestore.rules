@@ -1,0 +1,154 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAvatarMap(av) {
+      return av is map
+        && av.keys().hasAll(['displayName', 'skinColor', 'torsoColor', 'pantsColor', 'shirtStyle', 'faceStyle', 'hatId', 'backId'])
+        && av.keys().hasOnly(['displayName', 'skinColor', 'torsoColor', 'pantsColor', 'shirtStyle', 'faceStyle', 'hatId', 'backId'])
+        && av.displayName is string && av.displayName.size() >= 1 && av.displayName.size() <= 24
+        && av.skinColor is string && av.skinColor.size() <= 16
+        && av.torsoColor is string && av.torsoColor.size() <= 16
+        && av.pantsColor is string && av.pantsColor.size() <= 16
+        && av.shirtStyle is string && av.shirtStyle.size() <= 24
+        && av.faceStyle is string && av.faceStyle.size() <= 24
+        && av.hatId is string && av.hatId.size() <= 24
+        && av.backId is string && av.backId.size() <= 24;
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'robux', 'avatar', 'ownedIds', 'likedIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'robux', 'avatar', 'ownedIds', 'likedIds', 'dailyClaimedDate', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && data.robux is int && data.robux >= 0 && data.robux <= 100000000
+        && isValidAvatarMap(data.avatar)
+        && data.ownedIds is list && data.ownedIds.size() <= 64 && (data.ownedIds.size() == 0 || data.ownedIds[0] is string)
+        && data.likedIds is list && data.likedIds.size() <= 64 && (data.likedIds.size() == 0 || data.likedIds[0] is string)
+        && (!('dailyClaimedDate' in data) || (data.dailyClaimedDate is string && data.dailyClaimedDate.size() <= 16))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudioWorld(data, worldId) {
+      return data.keys().hasAll(['id', 'ownerId', 'creatorName', 'title', 'genre', 'blocks', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'creatorName', 'title', 'genre', 'blocks', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == worldId && isValidId(data.id)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 24
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 60
+        && data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 24
+        && data.blocks is list && data.blocks.size() <= 120 && (data.blocks.size() == 0 || data.blocks[0] is map)
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection check document (read-only ping)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // User Account Collection (strictly owner-isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'robux', 'avatar', 'ownedIds', 'likedIds', 'dailyClaimedDate', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // Isolated PII subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow create: if isValidId(userId) && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // Studio Worlds Collection
+    match /worlds/{worldId} {
+      allow get: if isValidId(worldId) && (
+        existing().isPublic == true || (isVerified() && existing().ownerId == request.auth.uid)
+      );
+      allow list: if existing().isPublic == true || (isVerified() && existing().ownerId == request.auth.uid);
+      allow create: if isValidId(worldId)
+        && isVerified()
+        && isValidStudioWorld(incoming(), worldId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(worldId)
+        && isVerified()
+        && isValidStudioWorld(incoming(), worldId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'genre', 'blocks', 'isPublic', 'creatorName', 'updatedAt'])
+        );
+      allow delete: if isValidId(worldId)
+        && isVerified()
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}
